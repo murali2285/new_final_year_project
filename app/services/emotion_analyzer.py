@@ -1,0 +1,262 @@
+"""
+Emotion Analyzer Service
+Handles pretrained transformer model for emotion classification
+Uses: j-hartmann/emotion-english-distilroberta-base
+"""
+
+import torch
+from transformers import pipeline, AutoTokenizer, AutoModelForSequenceClassification
+from typing import List, Dict, Union
+import logging
+from app.config import ModelConfig
+import streamlit as st
+
+logger = logging.getLogger(__name__)
+
+
+class EmotionAnalyzer:
+    """
+    Emotion analysis using pretrained DistilRoBERTa model
+    Supports batch inference for scalability
+    """
+    
+    def __init__(self):
+        """Initialize the emotion analysis pipeline"""
+        self.model_name = ModelConfig.MODEL_NAME
+        self.device = 0 if torch.cuda.is_available() else -1
+        self.pipeline = None
+        self.tokenizer = None
+        self.model = None
+        
+    @st.cache_resource
+    def load_model(_self):
+        """
+        Load pretrained model and tokenizer
+        Cached to avoid reloading
+        """
+        try:
+            logger.info(f"Loading model: {_self.model_name}")
+            
+            # Load tokenizer and model explicitly for better control
+            _self.tokenizer = AutoTokenizer.from_pretrained(
+                _self.model_name,
+                cache_dir=ModelConfig.CACHE_DIR
+            )
+            
+            _self.model = AutoModelForSequenceClassification.from_pretrained(
+                _self.model_name,
+                cache_dir=ModelConfig.CACHE_DIR
+            )
+            
+            # Create pipeline
+            _self.pipeline = pipeline(
+                "text-classification",
+                model=_self.model,
+                tokenizer=_self.tokenizer,
+                device=_self.device,
+                top_k=None,  # Return all emotion scores
+                truncation=True,
+                max_length=512
+            )
+            
+            logger.info("Model loaded successfully")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Error loading model: {str(e)}")
+            raise RuntimeError(f"Failed to load emotion analysis model: {str(e)}")
+    
+    def analyze_single(self, text: str) -> Dict[str, Union[str, float, Dict]]:
+        """
+        Analyze emotion for a single text
+        
+        Args:
+            text: Input text string
+            
+        Returns:
+            Dictionary with emotion, confidence, and all scores
+        """
+        if not self.pipeline:
+            self.load_model()
+        
+        if not text or len(text.strip()) < 3:
+            return {
+                'emotion': 'neutral',
+                'confidence': 0.0,
+                'all_scores': {}
+            }
+        
+        try:
+            # Get predictions
+            results = self.pipeline(text[:512])[0]  # Truncate to model limit
+            
+            # Extract emotion with highest score
+            top_emotion = max(results, key=lambda x: x['score'])
+            
+            # Create scores dictionary
+            all_scores = {item['label']: item['score'] for item in results}
+            
+            return {
+                'emotion': top_emotion['label'],
+                'confidence': top_emotion['score'],
+                'all_scores': all_scores
+            }
+            
+        except Exception as e:
+            logger.error(f"Error analyzing text: {str(e)}")
+            return {
+                'emotion': 'error',
+                'confidence': 0.0,
+                'all_scores': {},
+                'error': str(e)
+            }
+    
+    def analyze_batch(
+        self, 
+        texts: List[str], 
+        batch_size: int = None,
+        progress_callback=None
+    ) -> List[Dict[str, Union[str, float, Dict]]]:
+        """
+        Analyze emotions for multiple texts with batching
+        
+        Args:
+            texts: List of text strings
+            batch_size: Batch size for processing (default from config)
+            progress_callback: Optional callback function for progress updates
+            
+        Returns:
+            List of emotion analysis results
+        """
+        if not self.pipeline:
+            self.load_model()
+        
+        if not texts:
+            return []
+        
+        batch_size = batch_size or ModelConfig.BATCH_SIZE
+        results = []
+        total = len(texts)
+        
+        try:
+            # Process in batches
+            for i in range(0, total, batch_size):
+                batch = texts[i:i + batch_size]
+                
+                # Clean and truncate texts
+                cleaned_batch = [
+                    text[:512] if text and len(text.strip()) >= 3 else ""
+                    for text in batch
+                ]
+                
+                # Get predictions for batch
+                batch_results = self.pipeline(cleaned_batch)
+                
+                # Process results
+                for text, pred_list in zip(batch, batch_results):
+                    if not text or len(text.strip()) < 3:
+                        results.append({
+                            'emotion': 'neutral',
+                            'confidence': 0.0,
+                            'all_scores': {}
+                        })
+                    else:
+                        top_emotion = max(pred_list, key=lambda x: x['score'])
+                        all_scores = {item['label']: item['score'] for item in pred_list}
+                        
+                        results.append({
+                            'emotion': top_emotion['label'],
+                            'confidence': top_emotion['score'],
+                            'all_scores': all_scores
+                        })
+                
+                # Update progress
+                if progress_callback:
+                    progress_callback(min(i + batch_size, total), total)
+            
+            return results
+            
+        except Exception as e:
+            logger.error(f"Error in batch analysis: {str(e)}")
+            # Return error results for remaining items
+            return results + [
+                {'emotion': 'error', 'confidence': 0.0, 'all_scores': {}, 'error': str(e)}
+                for _ in range(total - len(results))
+            ]
+    
+    def get_emotion_distribution(self, results: List[Dict]) -> Dict[str, int]:
+        """
+        Calculate emotion distribution from results
+        
+        Args:
+            results: List of analysis results
+            
+        Returns:
+            Dictionary mapping emotions to counts
+        """
+        distribution = {emotion: 0 for emotion in ModelConfig.EMOTIONS}
+        
+        for result in results:
+            emotion = result.get('emotion', 'neutral')
+            if emotion in distribution:
+                distribution[emotion] += 1
+        
+        return distribution
+    
+    def get_average_confidence(self, results: List[Dict]) -> float:
+        """
+        Calculate average confidence score
+        
+        Args:
+            results: List of analysis results
+            
+        Returns:
+            Average confidence score
+        """
+        if not results:
+            return 0.0
+        
+        confidences = [r.get('confidence', 0.0) for r in results]
+        return sum(confidences) / len(confidences)
+    
+    def get_dominant_emotion(self, results: List[Dict]) -> str:
+        """
+        Get the most frequent emotion
+        
+        Args:
+            results: List of analysis results
+            
+        Returns:
+            Most common emotion label
+        """
+        distribution = self.get_emotion_distribution(results)
+        return max(distribution, key=distribution.get) if distribution else 'neutral'
+    
+    @staticmethod
+    def get_emotion_color(emotion: str) -> str:
+        """
+        Get color code for emotion
+        
+        Args:
+            emotion: Emotion label
+            
+        Returns:
+            Hex color code
+        """
+        return ModelConfig.EMOTION_COLORS.get(emotion, "#808080")
+
+
+# Singleton instance
+_analyzer_instance = None
+
+def get_emotion_analyzer() -> EmotionAnalyzer:
+    """
+    Get singleton instance of EmotionAnalyzer
+    
+    Returns:
+        EmotionAnalyzer instance
+    """
+    global _analyzer_instance
+    if _analyzer_instance is None:
+        _analyzer_instance = EmotionAnalyzer()
+    return _analyzer_instance
