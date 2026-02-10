@@ -2,6 +2,8 @@
 Emotion Analyzer Service
 Handles pretrained transformer model for emotion classification
 Uses: j-hartmann/emotion-english-distilroberta-base
+"The DistilRoBERTa analyzer is a lightweight transformer model from HuggingFace. 
+It can detect 7 emotions: anger, disgust, fear, joy, neutral, sadness, surprise."
 """
 
 import torch
@@ -9,61 +11,84 @@ from transformers import pipeline, AutoTokenizer, AutoModelForSequenceClassifica
 from typing import List, Dict, Union
 import logging
 from app.config import ModelConfig
+from app.services.model_factory import BaseEmotionModel, ModelFactory
 import streamlit as st
 
 logger = logging.getLogger(__name__)
 
 
-class EmotionAnalyzer:
+class DistilRoBERTaEmotionAnalyzer(BaseEmotionModel):
     """
     Emotion analysis using pretrained DistilRoBERTa model
     Supports batch inference for scalability
+    Model: j-hartmann/emotion-english-distilroberta-base
     """
     
     def __init__(self):
         """Initialize the emotion analysis pipeline"""
-        self.model_name = ModelConfig.MODEL_NAME
+        self.model_name = "j-hartmann/emotion-english-distilroberta-base"
         self.device = 0 if torch.cuda.is_available() else -1
         self.pipeline = None
         self.tokenizer = None
         self.model = None
+        self._is_loaded = False
+        self._is_loaded = False
+    
+    def is_loaded(self) -> bool:
+        """Check if model is loaded"""
+        return self._is_loaded
+    
+    def get_supported_emotions(self) -> List[str]:
+        """Return list of emotions this model can detect"""
+        return [
+            "anger",
+            "disgust",
+            "fear",
+            "joy",
+            "neutral",
+            "sadness",
+            "surprise"
+        ]
         
-    @st.cache_resource
-    def load_model(_self):
+    def load_model(self):
         """
         Load pretrained model and tokenizer
-        Cached to avoid reloading
         """
+        if self._is_loaded and self.pipeline:
+            return True
+            
         try:
-            logger.info(f"Loading model: {_self.model_name}")
+            logger.info(f"Loading model: {self.model_name}")
             
             # Load tokenizer and model explicitly for better control
-            _self.tokenizer = AutoTokenizer.from_pretrained(
-                _self.model_name,
+            self.tokenizer = AutoTokenizer.from_pretrained(
+                self.model_name,
                 cache_dir=ModelConfig.CACHE_DIR
             )
             
-            _self.model = AutoModelForSequenceClassification.from_pretrained(
-                _self.model_name,
+            self.model = AutoModelForSequenceClassification.from_pretrained(
+                self.model_name,
                 cache_dir=ModelConfig.CACHE_DIR
             )
             
             # Create pipeline
-            _self.pipeline = pipeline(
+            self.pipeline = pipeline(
                 "text-classification",
-                model=_self.model,
-                tokenizer=_self.tokenizer,
-                device=_self.device,
+                model=self.model,
+                tokenizer=self.tokenizer,
+                device=self.device,
                 top_k=None,  # Return all emotion scores
                 truncation=True,
                 max_length=512
             )
             
+            self._is_loaded = True
             logger.info("Model loaded successfully")
             return True
             
         except Exception as e:
             logger.error(f"Error loading model: {str(e)}")
+            self._is_loaded = False
             raise RuntimeError(f"Failed to load emotion analysis model: {str(e)}")
     
     def analyze_single(self, text: str) -> Dict[str, Union[str, float, Dict]]:
@@ -76,17 +101,17 @@ class EmotionAnalyzer:
         Returns:
             Dictionary with emotion, confidence, and all scores
         """
-        if not self.pipeline:
-            self.load_model()
-        
-        if not text or len(text.strip()) < 3:
-            return {
-                'emotion': 'neutral',
-                'confidence': 0.0,
-                'all_scores': {}
-            }
-        
         try:
+            if not self.pipeline or not self._is_loaded:
+                self.load_model()
+            
+            if not text or len(text.strip()) < 3:
+                return {
+                    'emotion': 'neutral',
+                    'confidence': 0.0,
+                    'all_scores': {}
+                }
+            
             # Get predictions
             results = self.pipeline(text[:512])[0]  # Truncate to model limit
             
@@ -128,17 +153,17 @@ class EmotionAnalyzer:
         Returns:
             List of emotion analysis results
         """
-        if not self.pipeline:
-            self.load_model()
-        
-        if not texts:
-            return []
-        
-        batch_size = batch_size or ModelConfig.BATCH_SIZE
-        results = []
-        total = len(texts)
-        
         try:
+            if not self.pipeline or not self._is_loaded:
+                self.load_model()
+            
+            if not texts:
+                return []
+            
+            batch_size = batch_size or ModelConfig.BATCH_SIZE
+            results = []
+            total = len(texts)
+            
             # Process in batches
             for i in range(0, total, batch_size):
                 batch = texts[i:i + batch_size]
@@ -246,17 +271,23 @@ class EmotionAnalyzer:
         return ModelConfig.EMOTION_COLORS.get(emotion, "#808080")
 
 
-# Singleton instance
-_analyzer_instance = None
+# Register the model with the factory
+ModelFactory.register('distilroberta', DistilRoBERTaEmotionAnalyzer)
 
-def get_emotion_analyzer() -> EmotionAnalyzer:
+
+# Convenience function for backward compatibility 
+"""This function is called from every page. 
+It creates the emotion analyzer and loads it. 
+The UI calls this once per session"""
+def get_emotion_analyzer() -> DistilRoBERTaEmotionAnalyzer:
     """
-    Get singleton instance of EmotionAnalyzer
+    Get singleton instance of emotion analyzer
     
     Returns:
-        EmotionAnalyzer instance
+        DistilRoBERTaEmotionAnalyzer instance
     """
-    global _analyzer_instance
-    if _analyzer_instance is None:
-        _analyzer_instance = EmotionAnalyzer()
-    return _analyzer_instance
+    analyzer = ModelFactory.get_model('distilroberta')
+    if analyzer is None:
+        analyzer = DistilRoBERTaEmotionAnalyzer()
+        ModelFactory._current_model = analyzer
+    return analyzer

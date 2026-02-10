@@ -55,6 +55,11 @@ class APIConfig:
 class ModelConfig:
     """Emotion analysis model settings"""
     
+    # Active model selection
+    # Options: 'distilroberta' (currently available)
+    # Future: 'roberta-large', 'bert-base', etc.
+    ACTIVE_MODEL = os.getenv("ACTIVE_MODEL", "distilroberta")
+    
     # Pretrained transformer model
     MODEL_NAME = "j-hartmann/emotion-english-distilroberta-base"
     
@@ -85,6 +90,32 @@ class ModelConfig:
     
     # Model cache directory
     CACHE_DIR = MODEL_CACHE_DIR
+    
+    # Available models (for UI and initialization)
+    AVAILABLE_MODELS = {
+        'distilroberta': {
+            'name': 'DistilRoBERTa (Transformer)',
+            'description': 'Lightweight transformer model optimized for emotion analysis',
+            'model_id': 'j-hartmann/emotion-english-distilroberta-base'
+        }
+        # Future models can be added here:
+        # 'roberta-large': {
+        #     'name': 'RoBERTa Large',
+        #     'description': 'Full RoBERTa model for enhanced accuracy',
+        #     'model_id': 'roberta-large'
+        # }
+    }
+    
+    @classmethod
+    def get_model_config(cls, model_name: str = None) -> dict:
+        """Get configuration for a specific model"""
+        model_name = model_name or cls.ACTIVE_MODEL
+        return cls.AVAILABLE_MODELS.get(model_name, {})
+    
+    @classmethod
+    def get_available_models_list(cls) -> list:
+        """Get list of available model names"""
+        return list(cls.AVAILABLE_MODELS.keys())
 
 # =============================================================================
 # APPLICATION LIMITS

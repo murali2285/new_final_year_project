@@ -152,6 +152,18 @@ def main():
     SessionStateManager.set_api_status('reddit', bool(APIConfig.REDDIT_CLIENT_ID and APIConfig.REDDIT_CLIENT_SECRET))
     SessionStateManager.set_api_status('twitter', bool(APIConfig.TWITTER_BEARER_TOKEN))
     
+    # Load emotion model on startup
+    if not SessionStateManager.is_model_loaded():
+        try:
+            with st.spinner("🔄 Loading emotion model..."):
+                from app.services.emotion_analyzer import get_emotion_analyzer
+                analyzer = get_emotion_analyzer()
+                analyzer.load_model()
+                SessionStateManager.set_model_loaded(True)
+        except Exception as e:
+            st.error(f"⚠️ Failed to load emotion model: {str(e)}")
+            SessionStateManager.set_model_loaded(False)
+    
     # Apply custom styling
     apply_custom_css()
     
